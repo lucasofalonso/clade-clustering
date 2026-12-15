@@ -16,18 +16,19 @@ The project builds a reproducible pipeline that:
 
 ### Project status
 
-The pipeline is being rebuilt as a Python package, one stage at a time. Each stage has three faces that do the same work:
+The pipeline is being rebuilt as a Python package, one step at a time. Each step has three faces that do the same work:
 
-- a **notebook** in `notebooks/pipeline/`, which runs the steps one by one and explains them;
+- a **notebook** in `notebooks/pipeline/`, which runs the step cell by cell and explains it;
 - the **building blocks**, functions in `src/clade_clustering/` that the notebook calls;
-- a **CLI command**, which runs the whole stage on a server.
+- a **CLI command**, which runs the whole step on a server.
 
-This README documents only the stages already reviewed, and grows with each one.
+This README documents only the steps already reviewed, and grows with each one.
 
-| Stage | Notebook | CLI | Status |
+| Step | Notebook | CLI | Status |
 |---|---|---|---|
 | 01 · Acquisition and QC | `pipeline/01_acquire_and_qc_dataset.ipynb` | `acquire`, `qc` | reviewed |
-| 02 · Reference audit and alignment | — | `audit`, `align` | next |
+| 02 · Reference audit | `pipeline/02_audit_and_align.ipynb` | `audit` | reviewed |
+| 02 · Alignment | `pipeline/02_audit_and_align.ipynb` | `align` | under review |
 | 03 · Genotype matrices | — | `matrices` | pending |
 | 04–06 · Models | `pipeline/04`–`06` | — | pending |
 
@@ -37,7 +38,7 @@ This README documents only the stages already reviewed, and grows with each one.
 
 ```text
 clade-clustering/
-├── manifests/<version>/               # versioned contracts between stages (approved genomes, expert anchors)
+├── manifests/<version>/               # versioned contracts between steps (approved genomes, expert anchors)
 ├── data/
 │   ├── reference/                     # expert clade catalog, SRR → BioSample table, reference GFF (GFF not versioned)
 │   ├── manual/incoming/               # manually added FASTAs (Ca9–Ca14, SRR*.pilon.fasta)
@@ -47,11 +48,11 @@ clade-clustering/
 │   ├── work/<version>/                # intermediate files of the alignment             │ not versioned
 │   └── results/<version>/             # Parsnp VCF, matrices, model outputs             ┘
 ├── notebooks/
-│   ├── pipeline/                      # one notebook per stage
+│   ├── pipeline/                      # one notebook per step
 │   └── stage/                         # original notebooks, kept as history
 ├── src/clade_clustering/
 │   ├── paths.py                       # PROJECT_ROOT
-│   ├── layout.py                      # Layout: versioned paths and contracts between stages
+│   ├── layout.py                      # Layout: versioned paths and contracts between steps
 │   ├── ncbi.py                        # NCBI Datasets: snapshot acquisition, dehydrated download, rehydration
 │   ├── metadata.py, qc.py             # assembly metadata and QC
 │   ├── references.py                  # audit of the expert references against the QC
@@ -67,7 +68,7 @@ clade-clustering/
 ## How the pieces fit
 
 ```text
-notebook (one cell per step)          CLI command (whole stage)
+notebook (cell by cell)               CLI command (whole step)
         │                                     │
         │                             pipeline.run_*   ← checks disk, order, dry-run
         │                                     │
@@ -76,11 +77,11 @@ notebook (one cell per step)          CLI command (whole stage)
         building blocks (ncbi, metadata, qc, ...)   ← take explicit Path arguments
                        │
                        ▼
-        Layout(version)   ← turns a version into the paths stages hand to each other
+        Layout(version)   ← turns a version into the paths steps hand to each other
 ```
 
 - **`PROJECT_ROOT`** (`paths.py`) is computed from the location of `paths.py`, so the same code finds the project on any machine and from any working directory. It requires Python to import the file from `src/`: an editable install (`uv sync`) or `PYTHONPATH=<project>/src`. Every CLI command also accepts `--root`.
-- **`Layout(version)`** only computes paths; it never touches the disk, and it cannot change version halfway through a run. It holds the files one stage hands to another. Files used inside a single stage are named by their module (e.g. `ncbi.SNAPSHOT_ZIP_FILE`).
+- **`Layout(version)`** only computes paths; it never touches the disk, and it cannot change version halfway through a run. It holds the files one step hands to another. Files used inside a single step are named by their module (e.g. `ncbi.SNAPSHOT_ZIP_FILE`).
 
 ```python
 from clade_clustering.layout import Layout
@@ -90,7 +91,7 @@ layout.raw                          # data/raw/v6
 layout.approved_genomes_manifest    # manifests/v6/approved_genomes.csv
 ```
 
-## Stage 01 · Acquisition and QC
+## Step 01 · Acquisition and QC
 
 Downloads the full NCBI snapshot of a version, evaluates every assembly and writes the list of approved genomes.
 
@@ -171,6 +172,64 @@ manifests/<v>/
 
 Duplicates are evaluated last, so the copy kept is preferably one that passes the other criteria.
 
+## Step 02 · Reference audit
+
+Crosses the catalog of expert clade assignments with the QC of a version and decides which genomes **anchor** each clade, that is, which rows of the genotype matrix carry a clade label into the clustering.
+
+### Notebook ↔ building blocks ↔ CLI
+
+| Notebook section | Building block | CLI |
+|---|---|---|
+| 2.3.1 Reference catalog | `references.read_reference_catalog` | `audit` ┐ |
+| 2.3.2 Manual genomes | `alignment.find_manual_fastas`, `references.read_manual_biosamples` | │ |
+| 2.3.3 BioSample | reads the QC outputs of the version | │ `run_audit` |
+| 2.3.4 Audit decisions | `references.audit_references`, `references.build_expert_anchors` | │ |
+| — | `references.save_reference_audit` | ┘ |
+
+```bash
+python -m clade_clustering.cli audit --version v6 --dry-run
+python -m clade_clustering.cli audit --version v6
+```
+
+### What it writes
+
+```text
+data/processed/<v>/
+└── reference_audit.csv       ← layout.reference_audit: one row per catalog row,
+                              #   with its QC status and decision (audit → align)
+manifests/<v>/
+└── expert_anchors.csv        ← layout.expert_anchors_manifest: the anchors only
+                              #   (audit → notebook 04)
+```
+
+Inputs: the catalog (`data/reference/`), the manual FASTAs (`data/manual/incoming/`) and the QC outputs of the version. The catalog is never changed and the outputs are never overwritten.
+
+### Rules
+
+**Identity.** Each catalog row gets the identifier it will have in the genotype matrix (`sample_id`): the accession for NCBI assemblies, the FASTA name for genomes from outside NCBI.
+
+**BioSample.** The NCBI identifier of the isolate links the GenBank assembly, its RefSeq copy and the SRA runs of the same sample. The audit uses it to keep **one representation per isolate**, and to tell whether a manual genome is already in the dataset as an approved assembly.
+
+**Decisions** (`references.DECISIONS`), in order of precedence:
+
+| Decision | Meaning |
+|---|---|
+| `unlabeled` | no expert clade (`MG` in the catalog) |
+| `alignment_reference` | the Parsnp reference; not a row of the matrix |
+| `anchor` | labels a row of the matrix |
+| `excluded_by_qc` | the NCBI assembly was excluded and the label has nowhere to go |
+| `label_transferred` | excluded as a duplicate; its label moves to the approved assembly of the same BioSample |
+| `label_conflict` | expert labels of the same BioSample disagree; nothing is anchored, review the catalog |
+| `not_in_snapshot` | the assembly is absent from this version |
+| `duplicate_of_approved_ncbi` | a manual genome whose isolate is already an approved assembly |
+| `fasta_not_in_manual_dir` | a genome from outside NCBI without its FASTA |
+
+**Label transfer.** The QC keeps one assembly per BioSample, which may not be the one in the catalog. The label then moves to the approved assembly, only when there is exactly one, it is not the Parsnp reference, and every label involved agrees. Otherwise the rows become `label_conflict`.
+
+**Genomes from outside NCBI** are accepted without QC, by methodological decision, as long as their FASTA is present and their isolate is not already represented. This matters for the five `SRR*` clade V references: clade V is the scarcest in the dataset, so without them that cluster could not be named.
+
+The alignment (`align`) is being reviewed next and will be documented here.
+
 ## Running the CLI
 
 All commands take `--version`, `--root` and `--dry-run`. `--dry-run` checks inputs and outputs and prints the plan without writing anything.
@@ -182,7 +241,7 @@ uv run clade-clustering qc --help          # options of one command
 
 Without installing the package, use `python -m clade_clustering.cli ...` with `PYTHONPATH` pointing at `src/`.
 
-**On a server**, long stages run inside `tmux`, which survives a dropped SSH connection. If the tools live in a Docker container, set `PYTHONPATH` in its configuration (e.g. `docker-compose.yml`) so it survives the container being recreated:
+**On a server**, long steps run inside `tmux`, which survives a dropped SSH connection. If the tools live in a Docker container, set `PYTHONPATH` in its configuration (e.g. `docker-compose.yml`) so it survives the container being recreated:
 
 ```bash
 tmux new -s acquire_v6              # on the host; detach: Ctrl+b d; return: tmux attach -t acquire_v6
@@ -204,3 +263,32 @@ uv run pytest           # unit tests
 ```
 
 NCBI is updated continuously, so `acquire` run today downloads a different set of genomes than an earlier version.
+
+## Next steps
+
+### Adding genomes from outside NCBI
+
+Today a genome from the lab cannot be added without editing the code: the accepted file names are hardcoded in `alignment.EXPECTED_MANUAL_FASTAS`, split into two sets (`LAB_MANUAL_FASTAS`, `SRR_MANUAL_FASTAS`) that `--manual-set` selects between. Worse, `--manual-set all`, the default, ignores the reference audit, so a genome the audit rejected as a duplicate is aligned anyway.
+
+The proposal is to make the manual genomes **data instead of code**:
+
+- one versioned table, e.g. `data/manual/manual_genomes.csv`, with a row per FASTA: file name, origin, BioSample (when known), role (anchor candidate or hold-out) and a free note. It replaces the two hardcoded sets and absorbs `manual_genome_biosamples.csv`;
+- `find_manual_fastas` checks the directory against that table, so adding a genome is a FASTA plus a row, with no code change;
+- the audit stays the only place that decides what is aligned, from the role and the BioSample check; `align` reads `reference_audit.csv` and nothing else;
+- `--manual-set` then disappears, leaving `--without-manual` for debugging.
+
+### Review findings
+
+Raised while reviewing the package, in rough order of cost:
+
+| Finding | Why |
+|---|---|
+| `align_v5.log` sits in the project root | Must not be committed; it belongs under `data/work/<v>/` |
+| Fixed directories are module constants (`references.REFERENCE_DIR`, `alignment.MANUAL_DIR`, the external panel) | They are project directories, like the versioned ones; they could be version-independent properties of `Layout` |
+| `excluded_genomes_report.csv` is built as `layout.processed / qc.EXCLUDED_GENOMES_REPORT_FILE` in two places | `run_qc` writes it and `run_audit` reads it, so it is a contract between steps and belongs in `Layout` |
+| Notebooks 04–06 read the matrices by hand, and notebook 06 hardcodes `Layout("v4").raw / "genomes_all"` | Their inputs are contracts too; the model steps should take their paths from `Layout` of the current version |
+| `run_alignment` is long and mixes checks, download and two external tools | Hard to test and to read; the checks could be split from the steps |
+| No tests for `pipeline.py` or `cli.py` | Only the building blocks are covered |
+| `--root` defaults to `PROJECT_ROOT`, which is wrong after a non-editable `pip install .` | Works today because the install is editable; `--root` is the escape hatch, but the default is misleading |
+| `notebooks/stage/01` imports `metadata.normalize_metadata_cols`, which no longer exists, and still moves FASTAs to `genomes_excluded` | Kept as history, so it is not updated; worth a note in the notebook saying it does not run against the current package |
+| QC before the download | `acquire` downloads every assembly and the QC then rejects about 40% of them. Filtering on the assembly report before downloading the FASTAs would save hours and disk; deferred until the first version is published |
