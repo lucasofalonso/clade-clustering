@@ -6,9 +6,10 @@ from clade_clustering.paths import PROJECT_ROOT
 
 # Only the properties which depends on the data version
 VERSIONED_PROPERTIES = [
-    "processed", "results", "manifests", 
+    "raw", "work", "processed", "results", "manifests",
     "sample_metadata_clean", "parsnp_vcf",
-    "parsnp_matrices_dir", "mapping_panel_matrices_dir"
+    "parsnp_matrices_dir", "mapping_panel_matrices_dir",
+    "approved_genomes_manifest", "reference_audit", "expert_anchors_manifest",
 ]
 
 
@@ -16,6 +17,10 @@ def test_v4_paths(tmp_path):
     layout = Layout("v4", root=tmp_path)
 
     assert layout.data == tmp_path / "data"
+
+    assert layout.raw == tmp_path / "data" / "raw" / "v4"
+
+    assert layout.work == tmp_path / "data" / "work" / "v4"
 
     assert layout.processed == tmp_path / "data" / "processed" / "v4"
 
@@ -30,6 +35,12 @@ def test_v4_paths(tmp_path):
     assert layout.parsnp_matrices_dir == tmp_path / "data" / "results" / "v4" / "matrices" / "parsnp"
 
     assert layout.mapping_panel_matrices_dir == tmp_path / "data" / "results" / "v4" / "matrices" / "mapping_panel"
+
+    assert layout.approved_genomes_manifest == tmp_path / "manifests" / "v4" / "approved_genomes.csv"
+
+    assert layout.reference_audit == tmp_path / "data" / "processed" / "v4" / "reference_audit.csv"
+
+    assert layout.expert_anchors_manifest == tmp_path / "manifests" / "v4" / "expert_anchors.csv"
 
 
 def test_version_changes_versioned_paths(tmp_path):

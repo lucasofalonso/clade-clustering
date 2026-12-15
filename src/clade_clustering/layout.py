@@ -24,6 +24,14 @@ class Layout:
         return self.root / "data"
 
     @property
+    def raw(self) -> Path:
+        return self.data / "raw" / self.version
+    
+    @property
+    def work(self) -> Path:
+        return self.data / "work" / self.version
+
+    @property
     def processed(self) -> Path:
         return self.data / "processed" / self.version
 
@@ -37,8 +45,20 @@ class Layout:
 
     # Contracts between stages (producer -> consumer)
     @property
+    def approved_genomes_manifest(self) -> Path: # 01 -> 02
+        return self.manifests / "approved_genomes.csv"
+
+    @property
     def sample_metadata_clean(self) -> Path: # 01 -> 03
         return self.processed / "sample_metadata_clean.parquet"
+
+    @property
+    def reference_audit(self) -> Path: # audit -> 02
+        return self.processed / "reference_audit.csv"
+
+    @property
+    def expert_anchors_manifest(self) -> Path: # audit -> 04
+        return self.manifests / "expert_anchors.csv"
 
     @property
     def parsnp_vcf(self) -> Path: # 02 -> 03
