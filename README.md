@@ -27,8 +27,7 @@ This README documents only the steps already reviewed, and grows with each one.
 | Step | Notebook | CLI | Status |
 |---|---|---|---|
 | 01 · Acquisition and QC | `pipeline/01_acquire_and_qc_dataset.ipynb` | `acquire`, `qc` | reviewed |
-| 02 · Reference audit | `pipeline/02_audit_and_align.ipynb` | `audit` | reviewed |
-| 02 · Alignment | `pipeline/02_audit_and_align.ipynb` | `align` | under review |
+| 02 · Reference audit and alignment | `pipeline/02_audit_and_align.ipynb` | `audit`, `align` | reviewed |
 | 03 · Genotype matrices | — | `matrices` | pending |
 | 04–06 · Models | `pipeline/04`–`06` | — | pending |
 
@@ -95,22 +94,45 @@ layout.approved_genomes_manifest    # manifests/v6/approved_genomes.csv
 
 Downloads the full NCBI snapshot of a version, evaluates every assembly and writes the list of approved genomes.
 
-### Notebook ↔ building blocks ↔ CLI
+### Notebook, building blocks and CLI
 
-| Notebook section | Building block | CLI |
-|---|---|---|
-| 1.2.1 Snapshot state | `ncbi.snapshot_state(layout.raw)` | `acquire` ┐ |
-| 1.3.1 Datasets CLI | `ncbi.find_datasets_cli()` | │ |
-| 1.3.2 Download | `ncbi.download_snapshot`, `ncbi.write_acquisition_record` | │ `run_acquisition` |
-| 1.3.3 Validation and extraction | `ncbi.validate_zip`, `ncbi.extract_snapshot` | │ |
-| 1.3.4 Organization | `ncbi.organize_snapshot` | ┘ |
-| 1.4.1 Raw metadata | `metadata.read_assembly_report` | `qc` ┐ |
-| 1.4.2 Column selection | `metadata.select_metadata_columns` | │ |
-| 1.4.3 Derived fields | `metadata.derive_metadata_fields` | │ |
-| 1.4.4 Metadata × FASTA | `metadata.index_fasta_files`, `metadata.merge_metadata_with_fastas` | │ `run_qc` |
-| 1.4.5 QC evaluation | `qc.evaluate_qc` | │ |
-| 1.4.6 Approved / excluded | `qc.split_qc_results` | │ |
-| 1.5 Manifest and outputs | `qc.build_manifest`, `qc.save_qc_outputs` | ┘ |
+```mermaid
+flowchart TD
+    ncbi[("NCBI Datasets")]
+
+    subgraph acquire["CLI: acquire — pipeline.run_acquisition"]
+        direction TB
+        a0["1.2.1 · ncbi.snapshot_state<br/>where to resume from"]
+        a1["1.3.1 · ncbi.find_datasets_cli"]
+        a2["1.3.2 · ncbi.download_snapshot<br/>ncbi.write_acquisition_record"]
+        a3["1.3.3 · ncbi.validate_zip<br/>ncbi.extract_snapshot"]
+        a4["1.3.4 · ncbi.organize_snapshot"]
+        a0 --> a1 --> a2 --> a3 --> a4
+    end
+
+    raw[("data/raw/&lt;v&gt;/<br/>genomes_all, metadata,<br/>acquisition.json")]
+
+    subgraph qcc["CLI: qc — pipeline.run_qc"]
+        direction TB
+        q1["1.4.1 · metadata.read_assembly_report"]
+        q2["1.4.2 · metadata.select_metadata_columns"]
+        q3["1.4.3 · metadata.derive_metadata_fields"]
+        q4["1.4.4 · metadata.index_fasta_files<br/>metadata.merge_metadata_with_fastas"]
+        q5["1.4.5 · qc.evaluate_qc"]
+        q6["1.4.6 · qc.split_qc_results"]
+        q7["1.5 · qc.build_manifest<br/>qc.save_qc_outputs"]
+        q1 --> q2 --> q3 --> q4 --> q5 --> q6 --> q7
+    end
+
+    processed[("data/processed/&lt;v&gt;/<br/>sample_metadata_clean.parquet<br/>excluded_genomes_report.csv<br/>qc_params.json")]
+    manifest[("manifests/&lt;v&gt;/<br/>approved_genomes.csv")]
+
+    ncbi --> a2
+    a4 --> raw
+    raw --> q1
+    q7 --> processed
+    q7 --> manifest
+```
 
 ```bash
 python -m clade_clustering.cli acquire --version v6 --dry-run
@@ -119,28 +141,21 @@ python -m clade_clustering.cli qc --version v6 --dry-run
 python -m clade_clustering.cli qc --version v6
 ```
 
-### What it writes
+### Files it writes
 
-```text
-data/raw/<v>/                          ← layout.raw (acquire)
-├── cauris_all.zip                     #   package downloaded from NCBI Datasets
-├── acquisition.json                   #   query, download time (UTC), Datasets CLI version
-├── ncbi_download/                     #   extracted package, minus the files moved out
-├── genomes_all/                       #   every FASTA (*.fna)
-└── metadata/
-    ├── assembly_data_report.jsonl     #   one JSON record per assembly
-    └── dataset_catalog.json           #   list of the files in the package
+| File | Written by | Read by |
+|---|---|---|
+| `data/raw/<v>/cauris_all.zip` | `acquire` | kept as the package delivered by NCBI |
+| `data/raw/<v>/acquisition.json` | `acquire` | `qc`, which copies it into `qc_params.json` |
+| `data/raw/<v>/genomes_all/*.fna` | `acquire` | `qc`, to index the FASTA of each assembly |
+| `data/raw/<v>/metadata/assembly_data_report.jsonl` | `acquire` | `qc`, the source of all metadata |
+| `data/raw/<v>/metadata/dataset_catalog.json` | `acquire` | `snapshot_state`, to count the expected FASTAs |
+| `data/processed/<v>/sample_metadata_clean.parquet` | `qc` | `audit`, `matrices`, notebooks 04–06 |
+| `data/processed/<v>/excluded_genomes_report.csv` | `qc` | `audit`, to find the label of an excluded reference |
+| `data/processed/<v>/qc_params.json` | `qc` | record of the criteria, counts and snapshot |
+| `manifests/<v>/approved_genomes.csv` | `qc` | `align`, the genomes to download and align |
 
-data/processed/<v>/                    ← layout.processed (qc)
-├── sample_metadata_clean.parquet      #   layout.sample_metadata_clean: approved assemblies
-├── excluded_genomes_report.csv        #   excluded assemblies and their reasons
-└── qc_params.json                     #   criteria, counts, copy of acquisition.json
-
-manifests/<v>/
-└── approved_genomes.csv               ← layout.approved_genomes_manifest (qc → align)
-```
-
-`qc_params.json` copies `acquisition.json` because `data/raw/` is not synchronized between machines.
+The manifest holds **which genomes** to align: `accession` and `fasta_filename`, nothing else. Clade labels come from step 02 and are never part of it.
 
 ### Rules
 
@@ -172,37 +187,82 @@ manifests/<v>/
 
 Duplicates are evaluated last, so the copy kept is preferably one that passes the other criteria.
 
-## Step 02 · Reference audit
+## Step 02 · Reference audit and alignment
 
-Crosses the catalog of expert clade assignments with the QC of a version and decides which genomes **anchor** each clade, that is, which rows of the genotype matrix carry a clade label into the clustering.
+First crosses the catalog of expert clade assignments with the QC of a version and decides which genomes **anchor** each clade, that is, which rows of the genotype matrix carry a clade label into the clustering. Then downloads the approved genomes and produces the Parsnp VCF.
 
-### Notebook ↔ building blocks ↔ CLI
+### Notebook, building blocks and CLI
 
-| Notebook section | Building block | CLI |
-|---|---|---|
-| 2.3.1 Reference catalog | `references.read_reference_catalog` | `audit` ┐ |
-| 2.3.2 Manual genomes | `alignment.find_manual_fastas`, `references.read_manual_biosamples` | │ |
-| 2.3.3 BioSample | reads the QC outputs of the version | │ `run_audit` |
-| 2.3.4 Audit decisions | `references.audit_references`, `references.build_expert_anchors` | │ |
-| — | `references.save_reference_audit` | ┘ |
+```mermaid
+flowchart TD
+    catalog[("data/reference/<br/>reference_sample_meta.csv<br/>manual_genome_biosamples.csv")]
+    manualdir[("data/manual/incoming/<br/>11 FASTA files")]
+    processedin[("data/processed/&lt;v&gt;/<br/>sample_metadata_clean.parquet<br/>excluded_genomes_report.csv")]
+
+    subgraph audit["CLI: audit — pipeline.run_audit"]
+        direction TB
+        d1["2.3.1 · references.read_reference_catalog"]
+        d2["2.3.2 · alignment.find_manual_fastas<br/>references.read_manual_biosamples"]
+        d3["2.3.4 · references.audit_references<br/>(includes _transfer_labels)"]
+        d4["references.build_expert_anchors<br/>references.save_reference_audit"]
+        d1 --> d3
+        d2 --> d3
+        d3 --> d4
+    end
+
+    auditcsv[("data/processed/&lt;v&gt;/<br/>reference_audit.csv")]
+    anchors[("manifests/&lt;v&gt;/<br/>expert_anchors.csv")]
+    manifest[("manifests/&lt;v&gt;/<br/>approved_genomes.csv<br/>(from step 01)")]
+
+    subgraph align["CLI: align — pipeline.run_alignment"]
+        direction TB
+        g1["2.4 · alignment.read_manifest"]
+        g2["2.4.1 · ncbi.download_dehydrated<br/>ncbi.validate_zip · ncbi.extract_snapshot"]
+        g3["2.4.2 · ncbi.rehydrate_package<br/>ncbi.find_rehydrated_fastas · alignment.select_reference"]
+        g4["2.5.1 · alignment.plan_parsnp_inputs<br/>alignment.write_parsnp_inputs"]
+        g5["2.5.2 · alignment.describe_alignment<br/>record of what is aligned"]
+        g6["2.5.3 · alignment.run_parsnp"]
+        g7["2.5.3 · alignment.run_harvesttools"]
+        g1 --> g2 --> g3 --> g4 --> g5 --> g6 --> g7
+    end
+
+    vcf[("data/results/&lt;v&gt;/parsnp/<br/>parsnp.ggr · parsnp.vcf")]
+    nb04(["notebook 04<br/>names each cluster"])
+
+    catalog --> d1
+    manualdir --> d2
+    processedin --> d3
+    d4 --> auditcsv
+    d4 --> anchors
+    anchors --> nb04
+    auditcsv -->|"--manual-set srr:<br/>which manual FASTAs"| g4
+    manifest --> g1
+    manualdir --> g4
+    g7 --> vcf
+```
 
 ```bash
 python -m clade_clustering.cli audit --version v6 --dry-run
 python -m clade_clustering.cli audit --version v6
+
+python -m clade_clustering.cli align --version v6 --manual-set srr --dry-run
+python -m clade_clustering.cli align --version v6 --manual-set srr --threads 64
 ```
 
-### What it writes
+### Files it writes
 
-```text
-data/processed/<v>/
-└── reference_audit.csv       ← layout.reference_audit: one row per catalog row,
-                              #   with its QC status and decision (audit → align)
-manifests/<v>/
-└── expert_anchors.csv        ← layout.expert_anchors_manifest: the anchors only
-                              #   (audit → notebook 04)
-```
+| File | Written by | Read by |
+|---|---|---|
+| `data/processed/<v>/reference_audit.csv` | `audit` | `align --manual-set srr`, to pick the manual FASTAs |
+| `manifests/<v>/expert_anchors.csv` | `audit` | notebook 04, to name each cluster |
+| `data/work/<v>/ncbi_approved/approved_accessions.txt` | `align` | `align` itself, to check a package already downloaded |
+| `data/work/<v>/ncbi_approved/package/` | `align` | the rehydrated FASTAs, Parsnp's input |
+| `data/work/<v>/parsnp_inputs.txt` | `align` | Parsnp (`-d`): one absolute path per line |
+| `data/work/<v>/parsnp_run.json` | `align` | `align` itself, to tell whether a finished alignment matches the request |
+| `data/results/<v>/parsnp/parsnp.ggr` | Parsnp | HarvestTools |
+| `data/results/<v>/parsnp/parsnp.vcf` | HarvestTools | `matrices` |
 
-Inputs: the catalog (`data/reference/`), the manual FASTAs (`data/manual/incoming/`) and the QC outputs of the version. The catalog is never changed and the outputs are never overwritten.
+The two files of `audit` have different readers. `reference_audit.csv` keeps **every** catalog row with its decision, and the alignment reads it; `expert_anchors.csv` keeps only the rows that carry a label, and the clustering reads it. The alignment needs both the manifest, for the NCBI genomes, and the audit, for the manual ones.
 
 ### Rules
 
@@ -226,9 +286,13 @@ Inputs: the catalog (`data/reference/`), the manual FASTAs (`data/manual/incomin
 
 **Label transfer.** The QC keeps one assembly per BioSample, which may not be the one in the catalog. The label then moves to the approved assembly, only when there is exactly one, it is not the Parsnp reference, and every label involved agrees. Otherwise the rows become `label_conflict`.
 
-**Genomes from outside NCBI** are accepted without QC, by methodological decision, as long as their FASTA is present and their isolate is not already represented. This matters for the five `SRR*` clade V references: clade V is the scarcest in the dataset, so without them that cluster could not be named.
+**Genomes from outside NCBI** skip the QC criteria (size, contigs, atypical), by methodological decision, but the audit still applies to them the rule of one representation per isolate. This matters for the five `SRR*` clade V references: clade V is the scarcest in the dataset, so without them that cluster could not be named. In `v6` one of them shares its BioSample with an approved assembly and is left out, so four are aligned.
 
-The alignment (`align`) is being reviewed next and will be documented here.
+**Dehydrated download.** The alignment does not reuse the FASTAs of `data/raw/<v>/`: it downloads the manifest's genomes again, as a *dehydrated* package, which carries the metadata and a `fetch.txt` of URLs instead of the sequences. Rehydration then downloads each FASTA and skips the ones already in place, so an interrupted download resumes. The gain is that the aligned set is reproducible from the manifest alone, without the whole snapshot; the cost is downloading and storing the same FASTAs twice.
+
+**Resumable alignment.** A downloaded package, an extracted package and rehydrated FASTAs are reused, and so is a finished `parsnp.ggr` when `parsnp_run.json` records the same composition, in which case only HarvestTools runs again. A package downloaded for other accessions, or an alignment made with other genomes, stops the run instead of being reused. Nothing is deleted.
+
+**What Parsnp aligns.** The reference goes on its own (`-r`); the other genomes go in `parsnp_inputs.txt` (`-d`), one absolute path per line, so the list is written on the machine that runs Parsnp. Parsnp names each sample after its file, so two input files with the same name stop the run.
 
 ## Running the CLI
 
