@@ -28,7 +28,7 @@ This README documents only the steps already reviewed, and grows with each one.
 |---|---|---|---|
 | 01 · Acquisition and QC | `pipeline/01_acquire_and_qc_dataset.ipynb` | `acquire`, `qc` | reviewed |
 | 02 · Reference audit and alignment | `pipeline/02_audit_and_align.ipynb` | `audit`, `align` | reviewed |
-| 03 · Genotype matrices | — | `matrices` | pending |
+| 03 · Genotype matrices | `pipeline/03_build_snp_matrices.ipynb` | `matrices` | written, run pending |
 | 04–06 · Models | `pipeline/04`–`06` | — | pending |
 
 `notebooks/stage/` holds the original notebooks, kept as the history of the project; they are not updated.
@@ -293,6 +293,68 @@ The two files of `audit` have different readers. `reference_audit.csv` keeps **e
 **Resumable alignment.** A downloaded package, an extracted package and rehydrated FASTAs are reused, and so is a finished `parsnp.ggr` when `parsnp_run.json` records the same composition, in which case only HarvestTools runs again. A package downloaded for other accessions, or an alignment made with other genomes, stops the run instead of being reused. Nothing is deleted.
 
 **What Parsnp aligns.** The reference goes on its own (`-r`); the other genomes go in `parsnp_inputs.txt` (`-d`), one absolute path per line, so the list is written on the machine that runs Parsnp. Parsnp names each sample after its file, so two input files with the same name stop the run.
+
+## Step 03 · Genotype matrices
+
+Turns the Parsnp VCF into the three tables the model notebooks consume. Processing and persistence are separate: every function here takes and returns DataFrames, and only `save_genotype_matrices` touches the disk.
+
+### Notebook, building blocks and CLI
+
+```mermaid
+flowchart TD
+    vcf[("data/results/&lt;v&gt;/parsnp/<br/>parsnp.vcf<br/>(from step 02)")]
+    meta[("data/processed/&lt;v&gt;/<br/>sample_metadata_clean.parquet<br/>(from step 01)")]
+
+    subgraph matrices["CLI: matrices — pipeline.run_matrices"]
+        direction TB
+        m1["3.3 · genotypes.read_vcf"]
+        m2["3.4 · genotypes.filter_pass_snps"]
+        m3["3.5 · genotypes.build_snp_info"]
+        m4["3.6 · genotypes.build_genotype_matrix"]
+        m5["3.7 · genotypes.map_samples_to_accessions"]
+        m6["3.7.1 · genotypes.merge_sample_with_metadata"]
+        m7["3.8 · genotypes.align_by_accession"]
+        m8["3.9 · genotypes.save_genotype_matrices"]
+        m1 --> m2 --> m3 --> m4 --> m5 --> m6 --> m7 --> m8
+    end
+
+    out[("data/results/&lt;v&gt;/matrices/parsnp/<br/>X_genotypes.parquet<br/>snp_info.parquet<br/>sample_metadata.parquet")]
+    models(["notebooks 04–06<br/>clustering, signatures, classifier"])
+
+    vcf --> m1
+    meta --> m6
+    m8 --> out
+    out --> models
+```
+
+`genotypes.build_matrices_from_vcf` runs 3.3 to 3.8 in that order, and is what `run_matrices` calls.
+
+```bash
+python -m clade_clustering.cli matrices --version v6 --dry-run
+python -m clade_clustering.cli matrices --version v6
+```
+
+### Files it writes
+
+| File | Written by | Read by |
+|---|---|---|
+| `data/results/<v>/matrices/parsnp/X_genotypes.parquet` | `matrices` | notebooks 04–06 |
+| `data/results/<v>/matrices/parsnp/snp_info.parquet` | `matrices` | notebooks 04–06, to annotate the markers |
+| `data/results/<v>/matrices/parsnp/sample_metadata.parquet` | `matrices` | notebooks 04–06 |
+
+The matrix and the sample metadata are indexed by `accession`, with the same rows in the same order; `snp_info` has one row per column of the matrix, in the same order. `run_matrices` refuses to overwrite existing matrices.
+
+### Rules
+
+**Which sites.** Only `PASS` sites whose REF and every ALT allele are a single base. Multiallelic sites are kept (`A > T,C`); any indel allele is dropped, because a value in the matrix is an allele index and an indel would make that index describe alleles of different lengths at the same locus.
+
+**Which values.** Each value is the allele index called for that sample: `0` for REF, `1` for the first ALT, and so on, stored as `int8`. Every genotype must be called: a missing call (`.`) or a `FORMAT` other than `GT` stops the run instead of becoming a silent `NaN`.
+
+**Which identity.** Parsnp names each sample after its FASTA file. The accession is taken from that name; samples without one, the manual genomes, keep the file name as identifier. The reference sample (`.ref`) is dropped, and so is any sample without a metadata row.
+
+**Locus identity.** `snp_id` is `chrom:pos:ref>alt`, with the alleles exactly as written in the VCF. Two sites with the same `snp_id` stop the run.
+
+The external mapping panel (section 3.5.2 of the `v4` notebook 03) has not been extracted into the package yet.
 
 ## Running the CLI
 

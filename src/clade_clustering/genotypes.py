@@ -14,7 +14,7 @@ SNP_INFO_FILE = "snp_info.parquet"
 SAMPLE_METADATA_FILE = "sample_metadata.parquet"
 
 
-def read_vcf(path: Path) -> pd.DataFrame:
+def read_vcf(vcf_path: Path) -> pd.DataFrame:
     """
     Read a VCF file into a DataFrame with one row per variant.
 
@@ -24,7 +24,7 @@ def read_vcf(path: Path) -> pd.DataFrame:
     variant is filtered and no genotype is parsed.
 
     Args:
-        path: VCF file written by HarvestTools.
+        vcf_path: VCF file written by HarvestTools.
 
     Returns:
         DataFrame with the 9 fixed VCF columns (chrom, pos, id, ref, alt, qual,
@@ -36,7 +36,7 @@ def read_vcf(path: Path) -> pd.DataFrame:
     header = None
     header_idx = None
 
-    with open(path) as f:
+    with open(vcf_path) as f:
         for i, line in enumerate(f):
             if line.startswith("#CHROM"):
                 header = line.strip().split("\t")
@@ -44,12 +44,12 @@ def read_vcf(path: Path) -> pd.DataFrame:
                 break
 
     if header is None:
-        raise ValueError(f"No #CHROM header line found in VCF: {path}")
+        raise ValueError(f"No #CHROM header line found in VCF: {vcf_path}")
 
     header[:NUM_METADATA_COLUMNS] = [col.lstrip("#").lower() for col in header[:NUM_METADATA_COLUMNS]]
 
     return pd.read_csv(
-        path,
+        vcf_path,
         sep="\t",
         skiprows=header_idx + 1,
         names=header,
