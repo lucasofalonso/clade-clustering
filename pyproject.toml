@@ -8,6 +8,7 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
+    "click>=8.1",
     "matplotlib>=3.11.2",
     "numpy>=2.5.3",
     "openpyxl>=3.1.5",
@@ -19,7 +20,7 @@ dependencies = [
 ]
 
 [project.scripts]
-clade-clustering = "clade_clustering:main"
+clade-clustering = "clade_clustering.cli:cli"
 
 [build-system]
 requires = ["uv_build>=0.12.7,<0.13.0"]
